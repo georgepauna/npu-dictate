@@ -9,13 +9,12 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
-import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 
 /**
  * The dictation keyboard: one bar with a large microphone key. Tap and talk: the text goes into whatever field has the cursor
- * while you speak (underlined while it may still change, fixed at each pause). Tap again to stop. The small keys: back to the previous keyboard, language (two-language recogniser only), space, enter, and at the far right the
+ * while you speak (underlined while it may still change, fixed at each pause). Tap again to stop. The small keys: language (two-language recogniser only), space, enter, and at the far right the
  * correction key: while it is held dictation is paused; dragging it to the left selects the text before the cursor word by
  * word, and letting go deletes the selection and dictation goes on. A short tap deletes one character.
  */
@@ -37,7 +36,6 @@ public final class DictateIme extends InputMethodService {
         int pad = dp(6);
         bar.setPadding(pad, pad, pad, pad);
 
-        bar.addView(key("⌨", v -> previousKeyboard()), small());
         language = key("EN", v -> { prefs.edit().putInt("lang", 1 - prefs.getInt("lang", 0)).apply(); show(); });
         bar.addView(language, small());
         talk = key("", v -> toggle());
@@ -202,11 +200,6 @@ public final class DictateIme extends InputMethodService {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
         ic.commitText(s, 1);
-    }
-
-    private void previousKeyboard() {
-        stream.stop();
-        if (!switchToPreviousInputMethod()) ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker();
     }
 
     private void show() {
