@@ -26,6 +26,8 @@ final class Engine {
 
     private static boolean libs;
     private static long handle;
+    private static boolean previewNpu;
+    private static long preview;           // the small fast model for previews; 0 when it could not be loaded (the main one is used)
     private static String loaded;
     private static boolean npu;
     private static String npuWrong;        // what the NPU made of the check sentence, when that was not the sentence
@@ -43,6 +45,8 @@ final class Engine {
 
     static synchronized boolean isLoaded() { return handle != 0; }
     static synchronized boolean onNpu() { return handle != 0 && npu; }
+    /** True when the main model runs on the NPU but the preview model had to go to the CPU. */
+    static synchronized boolean previewOnCpu() { return handle != 0 && npu && preview != 0 && !previewNpu; }
 
     /** whisper.cpp's own messages (newest last). */
     static String log() { return libs ? new String(nLog(), StandardCharsets.UTF_8) : ""; }
@@ -54,7 +58,13 @@ final class Engine {
 
     static synchronized void npuRetry(Context c) {
         prefs(c).edit().putBoolean("npu_off", false).putBoolean("npu_trying", false).commit();
-        if (handle != 0) { nFree(handle); handle = 0; loaded = null; }
+        unload();
+    }
+
+    private static void unload() {
+        if (preview != 0) { nFree(preview); preview = 0; }
+        if (handle != 0) { nFree(handle); handle = 0; }
+        loaded = null;
     }
 
     /** Loads the chosen model if it is not loaded yet. Returns null, or what went wrong. */
@@ -75,7 +85,7 @@ final class Engine {
             boolean wantNpu = !p.getBoolean("use_cpu", false);
             String key = f.getPath() + (wantNpu ? "|npu" : "|cpu");
             if (handle != 0 && key.equals(loaded)) return null;
-            if (handle != 0) { nFree(handle); handle = 0; loaded = null; }
+            unload();
             npuWrong = null;
             nLogClear();
 
@@ -92,7 +102,7 @@ final class Engine {
             if (npu) {
                 // An NPU can run and still compute wrongly. Have it recognise a sentence we know; if that comes back as
                 // something else, use the CPU.
-                String heard = check(c);
+                String heard = check(c, handle, 1, 512, 5);
                 p.edit().putBoolean("npu_trying", false).commit();
                 if (!heard.toLowerCase().contains("fellow americans")) {
                     npuWrong = heard.isEmpty() ? "(nothing)" : heard;
@@ -103,6 +113,17 @@ final class Engine {
                 }
             }
             if (!npu) nRun(handle, new float[RATE], "en", null, 4, 512, 1, 8);    // one second of silence: first-use costs paid here
+            // The preview model gets the same check, on its own: on the Odin 2 Portal the NPU is right with "small" and wrong
+            // with "base". On the CPU two threads are enough for it (about 0.2 s a preview).
+            String pf = Models.previewFile(c, multilingual).getPath();
+            previewNpu = npu;
+            preview = nInit(pf, npu);
+            if (preview != 0 && npu && !check(c, preview, 1, 384, 1).toLowerCase().contains("fellow americans")) {
+                nFree(preview);
+                previewNpu = false;
+                preview = nInit(pf, false);
+            }
+            if (preview != 0 && !previewNpu) nRun(preview, new float[RATE], "en", null, 2, 384, 1, 8);
             p.edit().putBoolean("npu_trying", false).commit();
             return null;
         } catch (Throwable t) {
@@ -111,7 +132,7 @@ final class Engine {
     }
 
     /** Recognises the app's built-in check sentence (5 s, English) with the loaded model. */
-    private static String check(Context c) throws Exception {
+    private static String check(Context c, long model, int threads, int ctx, int beam) throws Exception {
         byte[] raw = new byte[5 * RATE * 2 + 44];
         int n = 0;
         try (InputStream in = c.getAssets().open("check.wav")) {
@@ -120,7 +141,7 @@ final class Engine {
         int samples = (n - 44) / 2;
         float[] f = new float[samples + RATE / 5];
         for (int i = 0; i < samples; i++) f[i] = (short) ((raw[44 + 2 * i] & 0xff) | (raw[45 + 2 * i] << 8)) / 32768f;
-        byte[] out = nRun(handle, f, "en", null, 1, 512, 5, 60);
+        byte[] out = nRun(model, f, "en", null, threads, ctx, beam, 60);
         return out == null ? "" : clean(new String(out, StandardCharsets.UTF_8));
     }
 
@@ -164,8 +185,9 @@ final class Engine {
         int ctx = padded >= 25 * RATE ? 0 : Math.min(1500, Math.max(quick ? 384 : 512, padded / 320 + (quick ? 96 : 128)));
         int maxTokens = 24 + (int) (r.seconds * 10);                       // far more than anyone says in that time
         long t0 = System.nanoTime();
-        byte[] out = nRun(handle, f, multilingual ? lang : "en", before == null || before.isEmpty() ? null : before, npu ? 1 : 4, ctx,
-                npu && !quick ? 5 : 1, maxTokens);
+        boolean small = quick && preview != 0;
+        byte[] out = nRun(small ? preview : handle, f, multilingual ? lang : "en", before == null || before.isEmpty() ? null : before,
+                small ? (previewNpu ? 1 : 2) : npu ? 1 : 4, ctx, npu && !quick ? 5 : 1, maxTokens);
         r.millis = (System.nanoTime() - t0) / 1000000;
         if (out == null) { r.error = "Recognition failed"; return r; }
         r.text = clean(new String(out, StandardCharsets.UTF_8));

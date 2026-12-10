@@ -255,13 +255,13 @@ public final class MainActivity extends Activity {
         boolean ready = Models.ready(this, multilingual);
         boolean loading = Models.busy && Models.busyMultilingual == multilingual;
         long mb = Models.size(multilingual) / 1000000;
-        modelState.setText(ready ? "Model ready (" + mb + " MB, on this device)"
-                : loading ? "Downloading the model: " + Models.done / 1000000 + " of " + mb + " MB"
+        modelState.setText(ready ? "Models ready (" + mb + " MB, on this device)"
+                : loading ? "Downloading: " + Models.done / 1000000 + " of " + mb + " MB"
                 : Models.busy ? "The other model is still downloading"
                 : Models.error != null ? "Download failed: " + Models.error
-                : "This recogniser needs a one-time download of " + mb + " MB.");
+                : "This recogniser needs a one-time download of " + (Models.missing(this, multilingual) + 999999) / 1000000 + " MB.");
         download.setVisibility(ready || Models.busy ? View.GONE : View.VISIBLE);
-        download.setText(Models.error != null ? "Try the download again" : "Download the model");
+        download.setText(Models.error != null ? "Try the download again" : "Download");
         talk.setEnabled(ready && !working);
         talk.setText(working ? "Finishing…" : stream.isOn() ? "Listening  ·  tap to stop" : "Tap and speak");
         mark(talk, stream.isOn());
@@ -280,7 +280,7 @@ public final class MainActivity extends Activity {
 
     private String engineLine() {
         String wrong = Engine.npuWrongText();
-        return Engine.onNpu() ? "Running on the NPU."
+        return Engine.onNpu() ? (Engine.previewOnCpu() ? "Final text on the NPU, live preview on the CPU (this device's NPU fails the check with the preview model)." : "Running on the NPU.")
                 : wrong != null ? "Running on the CPU: this device's NPU failed the check (a known sentence came back as “"
                         + (wrong.length() > 60 ? wrong.substring(0, 60) + "…" : wrong) + "”)."
                 : Engine.cpuChosen(this) ? "Running on the CPU."

@@ -10,7 +10,7 @@ newer version (Android asks once; after the first self-update it installs silent
 ## What is in it
 
 - Two recognisers to choose from: English only (the default) or English + Romanian. Each needs a one-time download of
-  its model (264 MB, the 8-bit version, from the whisper.cpp project's files on Hugging Face, checked against a fixed SHA-256).
+  its two models (346 MB together, 8-bit versions: "small" for the final text and "base" for the live preview, from the whisper.cpp project's files on Hugging Face, checked against a fixed SHA-256).
 - A button to dictate inside the app, showing the text, the time it took and whether the NPU or the CPU did the work.
 - The Dictate keyboard, for other apps: turn it on in Android's keyboard settings, switch to it in a text field, tap the
   wide key, speak, tap again.

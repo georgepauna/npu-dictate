@@ -24,7 +24,7 @@ final class Stream {
     private static final int MIN_SPEECH = 12;                          // frames of speech a stretch needs to be worth recognising
     // Previews run back to back (the next starts as soon as the recogniser is free), so the text trails the voice by about
     // one recognition. Stretches are kept short because a preview recognises its whole stretch again.
-    private static final int MAX = 10 * 50, PREVIEW_FROM = 30, PREVIEW_EVERY = 8;
+    private static final int MAX = 10 * 50, PREVIEW_FROM = 30, PREVIEW_EVERY = 4;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Mic mic = new Mic();
@@ -152,11 +152,30 @@ final class Stream {
                     if (r.error == null && !r.text.isEmpty()) said = tail(said + " " + r.text);
                     ui.post(() -> l.done(r.error == null ? r.text : "", r));
                 } else if (r.error == null && doneUpTo < id) {
-                    ui.post(() -> { if (doneUpTo < id) l.partial(r.text); });
+                    final String steady = agreed(id, r.text);
+                    if (!steady.isEmpty()) ui.post(() -> { if (doneUpTo < id) l.partial(steady); });
                 }
             } finally { waiting.decrementAndGet(); }
         });
     }
+
+    // A preview of a sentence still being spoken tends to invent an ending for it ("send me the report by phone."), a
+    // different one each time. So a preview shows only the words on which it and the preview before it agree.
+    private int agreedStretch = -1;
+    private String[] before = new String[0];
+
+    private String agreed(int id, String text) {
+        String[] now = text.trim().isEmpty() ? new String[0] : text.trim().split(" +");
+        String[] old = agreedStretch == id ? before : new String[0];
+        agreedStretch = id; before = now;
+        int n = 0;
+        while (n < now.length && n < old.length && plain(now[n]).equals(plain(old[n]))) n++;
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < n; i++) b.append(i == 0 ? "" : " ").append(now[i]);
+        return b.toString().replaceAll("[.,!?…]+$", "");
+    }
+
+    private static String plain(String word) { return word.toLowerCase().replaceAll("[^\\p{L}\\p{N}']", ""); }
 
     private static String tail(String s) {
         s = s.trim();
