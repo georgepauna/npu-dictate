@@ -50,6 +50,23 @@ final class Stream {
 
     boolean isOn() { return on; }
     boolean isSpeaking() { return on && speaking; }
+    /** Something said is still being recognised. */
+    boolean busy() { return waiting.get() > 0; }
+
+    private volatile boolean paused;
+
+    /** Stops taking in sound until resume(). What was being said is recognised and delivered as usual. */
+    synchronized void pause() {
+        if (!on || paused) return;
+        paused = true;
+        if (speaking) {
+            if (speechFrames >= MIN_SPEECH) emit(frames);
+            else { doneUpTo = stretch; final Listener l = listener; ui.post(() -> l.done("", new Engine.Result())); }   // too short to be speech: only clears its preview
+        }
+        frames = 0; part = 0; speaking = false; startRun = 0;
+    }
+
+    synchronized void resume() { paused = false; }
 
     /** Returns null when listening started, otherwise what went wrong. */
     String start(Context c, boolean multilingual, String lang, Listener l) {
@@ -64,7 +81,7 @@ final class Stream {
     void begin(Context c, boolean multilingual, String lang, Listener l) {
         context = c.getApplicationContext(); this.multilingual = multilingual; this.lang = lang; listener = l;
         frames = part = speechFrames = startRun = silence = sincePreview = 0;
-        speaking = false; level = 0; floor = 1e9f; said = "";
+        speaking = false; level = 0; floor = 1e9f; said = ""; paused = false;
         on = true;
         worker = new Thread(() -> {
             try { while (on || !jobs.isEmpty()) jobs.take().run(); } catch (InterruptedException ignored) { }
@@ -79,7 +96,7 @@ final class Stream {
         finish();
     }
 
-    void finish() {
+    synchronized void finish() {
         if (!on) return;
         if (speaking && speechFrames >= MIN_SPEECH) emit(frames);
         final Listener l = listener;
@@ -88,7 +105,8 @@ final class Stream {
     }
 
     /** Sound from the microphone, any amount at a time. */
-    void feed(short[] buf, int n) {
+    synchronized void feed(short[] buf, int n) {
+        if (paused) return;
         for (int i = 0; i < n; i++) {
             frame[part++] = buf[i];
             if (part == FRAME) { part = 0; if (on) frame(); }
