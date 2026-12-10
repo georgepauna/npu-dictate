@@ -13,14 +13,16 @@ import java.security.MessageDigest;
 /**
  * The Whisper model files. They are too large for the app's page, so the app fetches them once from the whisper.cpp project's
  * files on Hugging Face and checks them against a known SHA-256. Kept in Android/data/<app>/files/models.
+ * The 8-bit versions on purpose: some NPUs of this chip family (seen on an Odin 2 Portal) compute the 16-bit float models
+ * wrongly, the 8-bit ones are right on every device tried, as fast on the NPU, twice as fast on the CPU and half the size.
  */
 final class Models {
     private static final String BASE = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/";
-    private static final String[] NAME = {"ggml-small.en.bin", "ggml-small.bin"};
-    private static final long[] SIZE = {487614201L, 487601967L};
+    private static final String[] NAME = {"ggml-small.en-q8_0.bin", "ggml-small-q8_0.bin"};
+    private static final long[] SIZE = {264477561L, 264464607L};
     private static final String[] SHA = {
-            "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d",
-            "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"};
+            "67a179f608ea6114bd3fdb9060e762b588a3fb3bd00c4387971be4d177958067",
+            "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f"};
 
     // The one download that may be running; the screen polls these.
     static volatile boolean busy;
@@ -34,6 +36,7 @@ final class Models {
     static File file(Context c, boolean multilingual) {
         File d = new File(c.getExternalFilesDir(null), "models");
         d.mkdirs();
+        for (String old : new String[]{"ggml-small.en.bin", "ggml-small.bin"}) new File(d, old).delete();   // versions before 0.2.3
         return new File(d, NAME[i(multilingual)]);
     }
 

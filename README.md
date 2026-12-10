@@ -10,7 +10,7 @@ newer version (Android asks once; after the first self-update it installs silent
 ## What is in it
 
 - Two recognisers to choose from: English only (the default) or English + Romanian. Each needs a one-time download of
-  its model (487 MB, from the whisper.cpp project's files on Hugging Face, checked against a fixed SHA-256).
+  its model (264 MB, the 8-bit version, from the whisper.cpp project's files on Hugging Face, checked against a fixed SHA-256).
 - A button to dictate inside the app, showing the text, the time it took and whether the NPU or the CPU did the work.
 - The Dictate keyboard, for other apps: turn it on in Android's keyboard settings, switch to it in a text field, tap the
   wide key, speak, tap again.
@@ -21,7 +21,9 @@ newer version (Android asks once; after the first self-update it installs silent
 ## NPU
 
 The NPU part is built for Snapdragon 8 Gen 2 (Hexagon v73) only. Measured on an AYN Thor: 11 seconds of speech
-recognised in 1.2 seconds. On the AYN Thor and Odin 2 Portal the NPU is switched off under Android and has to be switched
+recognised in about 1.2 seconds. The app uses the 8-bit models because the tensor unit of some of these chips (an Odin 2
+Portal here) computes the 16-bit float models wrongly; at every load the app also checks the NPU with a known sentence
+and uses the CPU if the answer is wrong. On the AYN Thor and Odin 2 Portal the NPU is switched off under Android and has to be switched
 on after each start of the device (see [thor-npu-kit](https://github.com/daniel-h-0/thor-npu-kit)); without that, and on
 other chips, the app uses the CPU.
 
