@@ -14,20 +14,17 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 
 /**
- * The dictation keyboard: one bar with a large microphone key. Tap, speak, tap again; the text goes into whatever field has the
- * cursor. The small keys: back to the previous keyboard, language (two-language recogniser only), space, delete, enter.
+ * The dictation keyboard: one bar with a large microphone key. Tap and talk: the text goes into whatever field has the cursor
+ * while you speak (underlined while it may still change, fixed at each pause). Tap again to stop. The small keys: back to the previous keyboard, language (two-language recogniser only), space, delete, enter.
  */
 public final class DictateIme extends InputMethodService {
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Mic mic = new Mic();
+    private final Stream stream = new Stream();
+    private String lead;                   // " " or "" put before the stretch now being written; null between stretches
     private SharedPreferences prefs;
     private Button talk, language;
     private boolean working;
     private String note;
-
-    private final Runnable tick = new Runnable() {
-        @Override public void run() { if (mic.isOn()) { show(); ui.postDelayed(this, 300); } }
-    };
 
     @Override public View onCreateInputView() {
         prefs = getSharedPreferences("dictate", MODE_PRIVATE);
@@ -64,47 +61,59 @@ public final class DictateIme extends InputMethodService {
 
     @Override public void onFinishInputView(boolean finishing) {
         super.onFinishInputView(finishing);
-        mic.stop();
+        if (stream.isOn()) { stream.stop(); working = true; }
         show();
     }
 
     private void toggle() {
         if (working) return;
         final boolean multi = prefs.getBoolean("multilingual", false);
-        if (!mic.isOn()) {
-            note = Models.ready(this, multi) ? mic.start() : "Open the Dictate app to download the model";
-            show();
-            ui.postDelayed(tick, 300);
-            return;
-        }
-        final short[] pcm = mic.stop();
-        final String lang = prefs.getInt("lang", 0) == 1 ? "ro" : "en";
-        working = true;
+        if (stream.isOn()) { stream.stop(); working = true; show(); return; }
+        lead = null;
+        note = Models.ready(this, multi) ? stream.start(this, multi, prefs.getInt("lang", 0) == 1 ? "ro" : "en", listener)
+                : "Open the Dictate app to download the model";
         show();
-        new Thread(() -> {
-            final Engine.Result r = Engine.run(getApplicationContext(), pcm, pcm.length, multi, lang);
-            ui.post(() -> {
-                working = false;
-                note = r.error != null ? r.error : r.text.isEmpty() ? "Heard nothing" : null;
-                if (r.error == null && !r.text.isEmpty()) type(r.text);
-                show();
-            });
-        }, "recognise").start();
     }
 
-    /** Inserts text at the cursor, with a space before it when it follows a word. */
+    private final Stream.Listener listener = new Stream.Listener() {
+        @Override public void partial(String text) {
+            InputConnection ic = getCurrentInputConnection();
+            if (ic == null || text.isEmpty()) return;
+            if (lead == null) lead = spaceNeeded(ic) ? " " : "";
+            ic.setComposingText(lead + text, 1);
+        }
+        @Override public void done(String text, Engine.Result r) {
+            InputConnection ic = getCurrentInputConnection();
+            if (r.error != null) note = r.error;
+            if (ic != null) {
+                if (lead == null) lead = spaceNeeded(ic) ? " " : "";
+                ic.commitText(text.isEmpty() ? "" : lead + text, 1);          // replaces the underlined preview
+            }
+            lead = null;
+            show();
+        }
+        @Override public void stopped() {
+            working = false;
+            InputConnection ic = getCurrentInputConnection();
+            if (ic != null) ic.finishComposingText();
+            show();
+        }
+    };
+
+    private static boolean spaceNeeded(InputConnection ic) {
+        CharSequence before = ic.getTextBeforeCursor(1, 0);
+        return before != null && before.length() == 1 && !Character.isWhitespace(before.charAt(0));
+    }
+
+    /** Inserts text at the cursor. */
     private void type(String s) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
-        if (!s.equals(" ")) {
-            CharSequence before = ic.getTextBeforeCursor(1, 0);
-            if (before != null && before.length() == 1 && !Character.isWhitespace(before.charAt(0))) s = " " + s;
-        }
         ic.commitText(s, 1);
     }
 
     private void previousKeyboard() {
-        mic.stop();
+        stream.stop();
         if (!switchToPreviousInputMethod()) ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker();
     }
 
@@ -113,8 +122,8 @@ public final class DictateIme extends InputMethodService {
         boolean multi = prefs.getBoolean("multilingual", false);
         language.setVisibility(multi ? View.VISIBLE : View.GONE);
         language.setText(prefs.getInt("lang", 0) == 1 ? "RO" : "EN");
-        boolean on = mic.isOn();
-        talk.setText(working ? "Working…" : on ? String.format("Listening  %.0f s  ·  tap to finish", mic.seconds())
+        boolean on = stream.isOn();
+        talk.setText(working ? "Finishing…" : on ? "Listening  ·  tap to stop"
                 : note != null ? note + "  ·  tap to dictate" : "Tap to dictate");
         talk.setBackgroundColor(on ? Color.rgb(79, 209, 165) : Color.rgb(40, 48, 60));
         talk.setTextColor(on ? Color.rgb(12, 20, 18) : Color.rgb(232, 238, 245));

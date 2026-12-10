@@ -83,13 +83,14 @@ static void limit_length(struct whisper_context *ctx, struct whisper_state *stat
 
 // Returns the text as UTF-8 bytes, or null when recognition failed.
 JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nRun(JNIEnv *env, jclass c, jlong h, jfloatArray jpcm,
-        jstring jlang, jint threads, jint audio_ctx, jint beam, jint max_tokens) {
+        jstring jlang, jstring jprompt, jint threads, jint audio_ctx, jint beam, jint max_tokens) {
     (void) c;
     struct whisper_context *ctx = (struct whisper_context *) (intptr_t) h;
     if (!ctx) return NULL;
     jsize n = (*env)->GetArrayLength(env, jpcm);
     jfloat *pcm = (*env)->GetFloatArrayElements(env, jpcm, NULL);
     const char *lang = (*env)->GetStringUTFChars(env, jlang, NULL);
+    const char *prompt = jprompt ? (*env)->GetStringUTFChars(env, jprompt, NULL) : NULL;
 
     struct whisper_full_params p = whisper_full_default_params(beam > 1 ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
     if (beam > 1) p.beam_search.beam_size = beam;
@@ -99,6 +100,7 @@ JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nRun(JNIE
     p.translate = false;
     p.suppress_nst = true;
     p.language = lang;
+    p.initial_prompt = prompt;    // what was said just before: keeps spelling and capitals consistent across stretches
     p.n_threads = threads;
     p.audio_ctx = audio_ctx;
     p.temperature_inc = 0.4f;     // at most two retries when a result looks wrong
@@ -107,6 +109,7 @@ JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nRun(JNIE
 
     int rc = whisper_full(ctx, p, pcm, n);
     (*env)->ReleaseStringUTFChars(env, jlang, lang);
+    if (prompt) (*env)->ReleaseStringUTFChars(env, jprompt, prompt);
     (*env)->ReleaseFloatArrayElements(env, jpcm, pcm, JNI_ABORT);
     whisper_print_timings(ctx);
     whisper_reset_timings(ctx);

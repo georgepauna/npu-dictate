@@ -36,7 +36,7 @@ final class Engine {
     static void chooseCpu(Context c, boolean cpu) { prefs(c).edit().putBoolean("use_cpu", cpu).commit(); }
 
     private static native long nInit(String model, boolean npu);
-    private static native byte[] nRun(long handle, float[] pcm, String lang, int threads, int audioCtx, int beam, int maxTokens);
+    private static native byte[] nRun(long handle, float[] pcm, String lang, String prompt, int threads, int audioCtx, int beam, int maxTokens);
     private static native void nFree(long handle);
     private static native byte[] nLog();
     private static native void nLogClear();
@@ -102,7 +102,7 @@ final class Engine {
                     if (handle == 0) { loaded = null; return "The model could not be loaded"; }
                 }
             }
-            if (!npu) nRun(handle, new float[RATE], "en", 4, 512, 1, 8);    // one second of silence: first-use costs paid here
+            if (!npu) nRun(handle, new float[RATE], "en", null, 4, 512, 1, 8);    // one second of silence: first-use costs paid here
             p.edit().putBoolean("npu_trying", false).commit();
             return null;
         } catch (Throwable t) {
@@ -120,7 +120,7 @@ final class Engine {
         int samples = (n - 44) / 2;
         float[] f = new float[samples + RATE / 5];
         for (int i = 0; i < samples; i++) f[i] = (short) ((raw[44 + 2 * i] & 0xff) | (raw[45 + 2 * i] << 8)) / 32768f;
-        byte[] out = nRun(handle, f, "en", 1, 512, 5, 60);
+        byte[] out = nRun(handle, f, "en", null, 1, 512, 5, 60);
         return out == null ? "" : clean(new String(out, StandardCharsets.UTF_8));
     }
 
@@ -136,13 +136,21 @@ final class Engine {
     }
 
     /** Recognises n samples of 16 kHz speech. lang: "en", "ro", ... (the English-only model always uses "en"). */
-    static synchronized Result run(Context c, short[] pcm, int n, boolean multilingual, String lang) {
+    static Result run(Context c, short[] pcm, int n, boolean multilingual, String lang) {
+        return run(c, pcm, n, multilingual, lang, null, false, true);
+    }
+
+    /**
+     * before: text said just before this (or null), as context. quick: a preview, simplest decoding. keep: save the sound as
+     * files/last.wav.
+     */
+    static synchronized Result run(Context c, short[] pcm, int n, boolean multilingual, String lang, String before, boolean quick, boolean keep) {
         Result r = new Result();
         r.seconds = n / (float) RATE;
-        keep(c, pcm, n);
+        if (keep) keep(c, pcm, n);
         int peak = 0;
         for (int i = 0; i < n; i++) peak = Math.max(peak, Math.abs(pcm[i]));
-        if (n < RATE * 3 / 10 || peak < 700) return r;                     // nothing said
+        if (n < RATE * 3 / 10 || peak < 300) return r;                     // nothing said
         r.error = load(c, multilingual);
         if (r.error != null) return r;
         r.npu = npu;
@@ -156,7 +164,8 @@ final class Engine {
         int ctx = padded >= 25 * RATE ? 0 : Math.min(1500, Math.max(512, padded / 320 + 128));
         int maxTokens = 24 + (int) (r.seconds * 10);                       // far more than anyone says in that time
         long t0 = System.nanoTime();
-        byte[] out = nRun(handle, f, multilingual ? lang : "en", npu ? 1 : 4, ctx, npu ? 5 : 1, maxTokens);
+        byte[] out = nRun(handle, f, multilingual ? lang : "en", before == null || before.isEmpty() ? null : before, npu ? 1 : 4, ctx,
+                npu && !quick ? 5 : 1, maxTokens);
         r.millis = (System.nanoTime() - t0) / 1000000;
         if (out == null) { r.error = "Recognition failed"; return r; }
         r.text = clean(new String(out, StandardCharsets.UTF_8));

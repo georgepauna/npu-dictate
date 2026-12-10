@@ -63,14 +63,15 @@ public final class MainActivity extends Activity {
 
     // dictation
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private final Mic mic = new Mic();
+    private final Stream stream = new Stream();
+    private String heard = "";            // what this dictation has produced so far
     private boolean working;
     private TextView modelState, result, engine;
     private Button download, talk, useNpu, useCpu;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             showDictation();
-            if (Models.busy || mic.isOn()) ui.postDelayed(this, 400); else if (Models.error == null) preload();
+            if (Models.busy) ui.postDelayed(this, 400); else if (Models.error == null) preload();
         }
     };
 
@@ -93,7 +94,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); Log.i("dictate", "new intent " + i + " working=" + working); testFile(i); }
 
-    @Override protected void onPause() { super.onPause(); stopRecording(); stopPlaying(); mic.stop(); showDictation(); }
+    @Override protected void onPause() { super.onPause(); stopRecording(); stopPlaying(); if (stream.isOn()) { stream.stop(); working = true; } showDictation(); }
 
     // ---------------------------------------------------------------- screen
     private void build() {
@@ -231,7 +232,7 @@ public final class MainActivity extends Activity {
     }
 
     private void setModel(boolean multi) {
-        if (recording || working || mic.isOn()) return;
+        if (recording || working || stream.isOn()) return;
         multilingual = multi;
         if (!multi) lang = 0;
         prefs.edit().putBoolean("multilingual", multi).apply();
@@ -242,7 +243,7 @@ public final class MainActivity extends Activity {
 
     // ---------------------------------------------------------------- dictation
     private void setProcessor(boolean cpu) {
-        if (working || mic.isOn()) return;
+        if (working || stream.isOn()) return;
         Engine.chooseCpu(this, cpu);
         engine.setText("Loading the model…");
         showDictation();
@@ -262,8 +263,8 @@ public final class MainActivity extends Activity {
         download.setVisibility(ready || Models.busy ? View.GONE : View.VISIBLE);
         download.setText(Models.error != null ? "Try the download again" : "Download the model");
         talk.setEnabled(ready && !working);
-        talk.setText(working ? "Working…" : mic.isOn() ? String.format("Listening  %.0f s  ·  tap to finish", mic.seconds()) : "Tap and speak");
-        mark(talk, mic.isOn());
+        talk.setText(working ? "Finishing…" : stream.isOn() ? "Listening  ·  tap to stop" : "Tap and speak");
+        mark(talk, stream.isOn());
     }
 
     /** Loads the model in the background so the first sentence does not wait for it. */
@@ -273,7 +274,7 @@ public final class MainActivity extends Activity {
         showDictation();
         new Thread(() -> {
             final String problem = Engine.load(getApplicationContext(), multi);
-            runOnUiThread(() -> engine.setText(problem != null ? problem : engineLine()));
+            runOnUiThread(() -> { if (!stream.isOn()) engine.setText(problem != null ? problem : engineLine()); });
         }, "load").start();
     }
 
@@ -287,21 +288,39 @@ public final class MainActivity extends Activity {
                 : "Running on the CPU: the NPU is not available on this device right now.";
     }
 
+    /** One tap starts listening and keeps listening: text appears while talking. The next tap stops. */
     private void toggleDictation() {
         if (working || recording) return;
-        if (!mic.isOn()) {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
-                return;
-            }
-            stopPlaying();
-            String problem = mic.start();
-            if (problem != null) engine.setText(problem);
-            poll.run();
+        if (stream.isOn()) { stream.stop(); working = true; showDictation(); return; }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
             return;
         }
-        recognise(mic.stop());
+        stopPlaying();
+        heard = "";
+        result.setText("");
+        String problem = stream.start(this, multilingual, LANGS[lang], listener);
+        if (problem != null) engine.setText(problem);
+        showDictation();
     }
+
+    private final Stream.Listener listener = new Stream.Listener() {
+        @Override public void partial(String text) { Log.i("dictate", "partial: " + text); result.setText(join(heard, text) + " …"); }
+        @Override public void done(String text, Engine.Result r) {
+            Log.i("dictate", "result: npu=" + r.npu + " ms=" + r.millis + " speech=" + r.seconds + " error=" + r.error + " text=" + r.text);
+            heard = join(heard, text);
+            result.setText(heard);
+            engine.setText(r.error != null ? r.error
+                    : String.format("%.1f s for the last %.1f s of speech.  ", r.millis / 1000f, r.seconds) + (r.millis > 0 ? engineLine() : ""));
+        }
+        @Override public void stopped() {
+            working = false;
+            if (heard.isEmpty()) result.setText("(heard nothing)");
+            showDictation();
+        }
+    };
+
+    private static String join(String a, String b) { return a.isEmpty() ? b : b.isEmpty() ? a : a + " " + b; }
 
     private void recognise(final short[] pcm) {
         final boolean multi = multilingual;
@@ -332,7 +351,19 @@ public final class MainActivity extends Activity {
             for (int k; n < raw.length && (k = in.read(raw, n, raw.length - n)) > 0; ) n += k;
             short[] pcm = new short[Math.max(0, (n - 44) / 2)];
             for (int s = 0; s < pcm.length; s++) pcm[s] = (short) ((raw[44 + 2 * s] & 0xff) | (raw[45 + 2 * s] << 8));
-            recognise(pcm);
+            if (!i.getBooleanExtra("stream", false)) { recognise(pcm); return; }
+            heard = "";
+            stream.begin(this, multilingual, LANGS[lang], listener);
+            showDictation();
+            new Thread(() -> {
+                for (int at = 0; at < pcm.length; at += 1600) {
+                    short[] b = java.util.Arrays.copyOfRange(pcm, at, Math.min(pcm.length, at + 1600));
+                    stream.feed(b, b.length);
+                    try { Thread.sleep(100); } catch (InterruptedException e) { break; }
+                }
+                stream.feed(new short[16000], 16000);
+                runOnUiThread(() -> { stream.finish(); working = true; showDictation(); });
+            }, "test-stream").start();
         } catch (Exception e) { engine.setText("Cannot read " + name + ": " + e.getMessage()); }
     }
 
