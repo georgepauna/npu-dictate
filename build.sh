@@ -26,6 +26,7 @@ O=app/out; rm -rf $O; mkdir -p $O/gen $O/classes $O/dex
 javac -nowarn --release 11 -cp "$JAR" -d $O/classes $(find app/src $O/gen -name '*.java')
 java -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 31 --lib "$JAR" --output $O/dex $(find $O/classes -name '*.class')
 (cd $O/dex && zip -q -j ../base.apk classes.dex)
+(cd app && zip -q -r out/base.apk lib)        # the recogniser's native libraries (see native/build-native.sh)
 "$BT/zipalign.exe" -f 4 "$(w $O)\\base.apk" "$(w $O)\\aligned.apk"
 java -jar "$BT/lib/apksigner.jar" sign --ks "$KEY/release.jks" --ks-pass "file:$KEY/password.txt" --ks-key-alias dictate \
   --out $O/dictate.apk $O/aligned.apk

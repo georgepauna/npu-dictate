@@ -18,13 +18,14 @@
 <body>
 <main>
   <h1>Dictate</h1>
-  <p>Local speech-to-text for Android, in the making. This version records the sentences that the recogniser is measured on and tuned with.
-     Recordings stay on your device.</p>
-  <a class="get" href="dictate.apk">Download Dictate 0.1.1</a>
-  <p><code>SHA-256 17a2a37427f2ee3ebfef30ea8d4342f602d12ec30af72e13887b6b6cb51f405b</code></p>
+  <p>Local speech-to-text for Android: tap, speak, and the text goes into any text field. Whisper runs on the device, on the NPU
+     where the device allows it (Snapdragon 8 Gen 2), otherwise on the CPU. Nothing you say leaves the device.</p>
+  <a class="get" href="dictate.apk">Download Dictate 0.2.0</a>
+  <p><code>SHA-256 d4b13af981c61a05b55ee3375f8c3138721212fcf10da7cdd30601918069e48b</code></p>
   <ul>
     <li>Android 12 or newer.</li>
     <li>Open the downloaded file and allow your browser to install apps when Android asks.</li>
+    <li>On first start the app downloads its speech model once (487 MB, from the whisper.cpp project's files on Hugging Face).</li>
     <li>The app looks here for a newer version each time it starts and installs it.</li>
   </ul>
 </main>

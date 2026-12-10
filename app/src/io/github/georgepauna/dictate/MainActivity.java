@@ -2,6 +2,7 @@ package io.github.georgepauna.dictate;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -11,16 +12,23 @@ import android.media.AudioRecord;
 import android.media.MediaPlayer;
 import android.media.MediaRecorder;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
@@ -30,8 +38,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Step one of the dictation app: read the sentences shown, one recording each (16 kHz mono WAV). The recordings are what the
- * recogniser is measured on and later fine-tuned with. They stay on the device, in the app's own folder:
+ * The app's one screen. Top: which recogniser, its model download, a button to dictate right here, and the two steps that put
+ * the Dictate keyboard into other apps. Below: the voice samples: read the sentences shown, one recording each (16 kHz mono
+ * WAV), for measuring the recogniser and later tuning it to the speaker. They stay on the device, in the app's own folder:
  *   Android/data/io.github.georgepauna.dictate/files/recordings/<en|ro>/NNN.wav   and   recordings/metadata.tsv
  */
 public final class MainActivity extends Activity {
@@ -52,6 +61,19 @@ public final class MainActivity extends Activity {
     private Button modelEn, modelMulti, langEn, langRo, rec, play, prev, next;
     private LinearLayout langRow;
 
+    // dictation
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final Mic mic = new Mic();
+    private boolean working;
+    private TextView modelState, result, engine;
+    private Button download, talk;
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            showDictation();
+            if (Models.busy || mic.isOn()) ui.postDelayed(this, 400); else if (Models.error == null) preload();
+        }
+    };
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -65,9 +87,13 @@ public final class MainActivity extends Activity {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
         Updater.check(this, t -> update.setText(t));
+        if (Models.busy) poll.run(); else preload();
+        testFile(getIntent());
     }
 
-    @Override protected void onPause() { super.onPause(); stopRecording(); stopPlaying(); }
+    @Override protected void onNewIntent(Intent i) { super.onNewIntent(i); Log.i("dictate", "new intent " + i + " working=" + working); testFile(i); }
+
+    @Override protected void onPause() { super.onPause(); stopRecording(); stopPlaying(); mic.stop(); showDictation(); }
 
     // ---------------------------------------------------------------- screen
     private void build() {
@@ -94,6 +120,36 @@ public final class MainActivity extends Activity {
         modelNote = text("", 13, Color.rgb(140, 150, 165));
         root.addView(modelNote);
 
+        modelState = text("", 14, Color.rgb(79, 209, 165));
+        modelState.setPadding(0, dp(6), 0, dp(6));
+        root.addView(modelState);
+        download = button("Download the model", v -> { Models.download(this, multilingual); poll.run(); });
+        root.addView(download, full());
+
+        root.addView(label("Dictate"));
+        talk = button("Tap and speak", v -> toggleDictation());
+        root.addView(talk, full());
+        result = text("", 22, Color.WHITE);
+        result.setPadding(0, dp(8), 0, dp(4));
+        result.setTextIsSelectable(true);
+        root.addView(result);
+        engine = text("", 13, Color.rgb(140, 150, 165));
+        engine.setOnClickListener(v -> { if (Engine.npuGaveUp(this)) { Engine.npuRetry(this); engine.setText("The NPU will be tried again."); preload(); } });
+        root.addView(engine);
+
+        root.addView(label("In other apps: the Dictate keyboard"));
+        LinearLayout kbRow = row();
+        kbRow.addView(button("1. Turn it on", v -> startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))), weight());
+        kbRow.addView(button("2. Switch keyboard", v -> ((InputMethodManager) getSystemService(INPUT_METHOD_SERVICE)).showInputMethodPicker()), weight());
+        root.addView(kbRow);
+        EditText field = new EditText(this);
+        field.setHint("Try the keyboard here");
+        field.setTextColor(Color.WHITE);
+        field.setHintTextColor(Color.rgb(140, 150, 165));
+        field.setTextSize(18);
+        root.addView(field);
+
+        root.addView(label("Voice samples, for tuning to your voice later"));
         langLabel = label("Recording language");
         root.addView(langLabel);
         langRow = row();
@@ -137,6 +193,7 @@ public final class MainActivity extends Activity {
     }
 
     private void show() {
+        showDictation();
         mark(modelEn, !multilingual); mark(modelMulti, multilingual);
         modelNote.setText(multilingual ? "One model for both languages." : "English model: a little more accurate for English, same size and speed.");
         langRow.setVisibility(multilingual ? View.VISIBLE : View.GONE);
@@ -157,12 +214,96 @@ public final class MainActivity extends Activity {
     }
 
     private void setModel(boolean multi) {
-        if (recording) return;
+        if (recording || working || mic.isOn()) return;
         multilingual = multi;
         if (!multi) lang = 0;
         prefs.edit().putBoolean("multilingual", multi).apply();
         index = firstMissing();
         show();
+        preload();
+    }
+
+    // ---------------------------------------------------------------- dictation
+    private void showDictation() {
+        boolean ready = Models.ready(this, multilingual);
+        boolean loading = Models.busy && Models.busyMultilingual == multilingual;
+        long mb = Models.size(multilingual) / 1000000;
+        modelState.setText(ready ? "Model ready (" + mb + " MB, on this device)"
+                : loading ? "Downloading the model: " + Models.done / 1000000 + " of " + mb + " MB"
+                : Models.busy ? "The other model is still downloading"
+                : Models.error != null ? "Download failed: " + Models.error
+                : "This recogniser needs a one-time download of " + mb + " MB.");
+        download.setVisibility(ready || Models.busy ? View.GONE : View.VISIBLE);
+        download.setText(Models.error != null ? "Try the download again" : "Download the model");
+        talk.setEnabled(ready && !working);
+        talk.setText(working ? "Working…" : mic.isOn() ? String.format("Listening  %.0f s  ·  tap to finish", mic.seconds()) : "Tap and speak");
+        mark(talk, mic.isOn());
+    }
+
+    /** Loads the model in the background so the first sentence does not wait for it. */
+    private void preload() {
+        final boolean multi = multilingual;
+        if (!Models.ready(this, multi) || working) return;
+        showDictation();
+        new Thread(() -> {
+            final String problem = Engine.load(getApplicationContext(), multi);
+            runOnUiThread(() -> engine.setText(problem != null ? problem : engineLine()));
+        }, "load").start();
+    }
+
+    private String engineLine() {
+        return Engine.onNpu() ? "Running on the NPU."
+                : Engine.npuGaveUp(this) ? "Running on the CPU: the NPU start failed earlier. Tap here to try the NPU again."
+                : "Running on the CPU: the NPU is not available on this device right now.";
+    }
+
+    private void toggleDictation() {
+        if (working || recording) return;
+        if (!mic.isOn()) {
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 1);
+                return;
+            }
+            stopPlaying();
+            String problem = mic.start();
+            if (problem != null) engine.setText(problem);
+            poll.run();
+            return;
+        }
+        recognise(mic.stop());
+    }
+
+    private void recognise(final short[] pcm) {
+        final boolean multi = multilingual;
+        final String l = LANGS[lang];
+        working = true;
+        showDictation();
+        new Thread(() -> {
+            final Engine.Result r = Engine.run(getApplicationContext(), pcm, pcm.length, multi, l);
+            Log.i("dictate", "result: npu=" + r.npu + " ms=" + r.millis + " speech=" + r.seconds + " error=" + r.error + " text=" + r.text);
+            runOnUiThread(() -> {
+                working = false;
+                result.setText(r.error != null ? "" : r.text.isEmpty() ? "(heard nothing)" : r.text);
+                engine.setText(r.error != null ? r.error
+                        : String.format("%.1f s for %.1f s of speech.  ", r.millis / 1000f, r.seconds) + (r.millis > 0 ? engineLine() : ""));
+                showDictation();
+            });
+        }, "recognise").start();
+    }
+
+    /** For testing without speaking: start the app with --es wav <name> to recognise that WAV file (16 kHz mono) from the app's own folder. */
+    private void testFile(Intent i) {
+        String name = i == null ? null : i.getStringExtra("wav");
+        if (name == null || name.contains("/") || name.contains("..")) return;
+        File f = new File(getExternalFilesDir(null), name);
+        try (FileInputStream in = new FileInputStream(f)) {
+            byte[] raw = new byte[(int) Math.min(f.length(), 2L * RATE * 120)];
+            int n = 0;
+            for (int k; n < raw.length && (k = in.read(raw, n, raw.length - n)) > 0; ) n += k;
+            short[] pcm = new short[Math.max(0, (n - 44) / 2)];
+            for (int s = 0; s < pcm.length; s++) pcm[s] = (short) ((raw[44 + 2 * s] & 0xff) | (raw[45 + 2 * s] << 8));
+            recognise(pcm);
+        } catch (Exception e) { engine.setText("Cannot read " + name + ": " + e.getMessage()); }
     }
 
     private void setLang(int l) {
@@ -329,6 +470,10 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(52), 1);
         p.setMargins(dp(3), 0, dp(3), 0);
         return p;
+    }
+
+    private LinearLayout.LayoutParams full() {
+        return new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(56));
     }
 
     private Button button(String s, View.OnClickListener l) {
