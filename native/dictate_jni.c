@@ -46,6 +46,13 @@ JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nLog(JNIE
     return a;
 }
 
+JNIEXPORT void JNICALL Java_io_github_georgepauna_dictate_Engine_nLogClear(JNIEnv *env, jclass c) {
+    (void) env; (void) c;
+    pthread_mutex_lock(&log_lock);
+    log_len = 0;
+    pthread_mutex_unlock(&log_lock);
+}
+
 JNIEXPORT jlong JNICALL Java_io_github_georgepauna_dictate_Engine_nInit(JNIEnv *env, jclass c, jstring jpath, jboolean npu) {
     (void) c;
     whisper_log_set(on_log, NULL);

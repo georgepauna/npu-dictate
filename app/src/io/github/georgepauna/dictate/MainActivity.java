@@ -66,7 +66,7 @@ public final class MainActivity extends Activity {
     private final Mic mic = new Mic();
     private boolean working;
     private TextView modelState, result, engine;
-    private Button download, talk;
+    private Button download, talk, useNpu, useCpu;
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             showDictation();
@@ -133,6 +133,14 @@ public final class MainActivity extends Activity {
         root.addView(modelState);
         download = button("Download the model", v -> { Models.download(this, multilingual); poll.run(); });
         root.addView(download, full());
+
+        root.addView(label("Processor"));
+        LinearLayout cpuRow = row();
+        useNpu = button("NPU when it works", v -> setProcessor(false));
+        useCpu = button("CPU always", v -> setProcessor(true));
+        cpuRow.addView(useNpu, weight());
+        cpuRow.addView(useCpu, weight());
+        root.addView(cpuRow);
 
         root.addView(label("Dictate"));
         talk = button("Tap and speak", v -> toggleDictation());
@@ -233,7 +241,16 @@ public final class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- dictation
+    private void setProcessor(boolean cpu) {
+        if (working || mic.isOn()) return;
+        Engine.chooseCpu(this, cpu);
+        engine.setText("Loading the model…");
+        showDictation();
+        preload();
+    }
+
     private void showDictation() {
+        mark(useNpu, !Engine.cpuChosen(this)); mark(useCpu, Engine.cpuChosen(this));
         boolean ready = Models.ready(this, multilingual);
         boolean loading = Models.busy && Models.busyMultilingual == multilingual;
         long mb = Models.size(multilingual) / 1000000;
@@ -261,7 +278,11 @@ public final class MainActivity extends Activity {
     }
 
     private String engineLine() {
+        String wrong = Engine.npuWrongText();
         return Engine.onNpu() ? "Running on the NPU."
+                : wrong != null ? "Running on the CPU: this device's NPU failed the check (a known sentence came back as “"
+                        + (wrong.length() > 60 ? wrong.substring(0, 60) + "…" : wrong) + "”)."
+                : Engine.cpuChosen(this) ? "Running on the CPU."
                 : Engine.npuGaveUp(this) ? "Running on the CPU: the NPU start failed earlier. Tap here to try the NPU again."
                 : "Running on the CPU: the NPU is not available on this device right now.";
     }

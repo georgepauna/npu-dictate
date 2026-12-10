@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import android.system.Os;
 
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 /**
@@ -26,11 +28,18 @@ final class Engine {
     private static long handle;
     private static String loaded;
     private static boolean npu;
+    private static String npuWrong;        // what the NPU made of the check sentence, when that was not the sentence
+
+    /** Set when the NPU was started but failed the self-check (it returned this text for a known sentence). */
+    static synchronized String npuWrongText() { return npuWrong; }
+    static boolean cpuChosen(Context c) { return prefs(c).getBoolean("use_cpu", false); }
+    static void chooseCpu(Context c, boolean cpu) { prefs(c).edit().putBoolean("use_cpu", cpu).commit(); }
 
     private static native long nInit(String model, boolean npu);
     private static native byte[] nRun(long handle, float[] pcm, String lang, int threads, int audioCtx, int beam, int maxTokens);
     private static native void nFree(long handle);
     private static native byte[] nLog();
+    private static native void nLogClear();
 
     static synchronized boolean isLoaded() { return handle != 0; }
     static synchronized boolean onNpu() { return handle != 0 && npu; }
@@ -62,21 +71,38 @@ final class Engine {
                 System.loadLibrary("dictate");
                 libs = true;
             }
-            if (handle != 0 && f.getPath().equals(loaded)) return null;
+            SharedPreferences p = prefs(c);
+            boolean wantNpu = !p.getBoolean("use_cpu", false);
+            String key = f.getPath() + (wantNpu ? "|npu" : "|cpu");
+            if (handle != 0 && key.equals(loaded)) return null;
             if (handle != 0) { nFree(handle); handle = 0; loaded = null; }
+            npuWrong = null;
+            nLogClear();
 
             // A start on the NPU that kills the app must not repeat for ever: note the attempt, clear the note once a first
             // recognition has come back.
-            SharedPreferences p = prefs(c);
             if (p.getBoolean("npu_trying", false)) p.edit().putBoolean("npu_off", true).putBoolean("npu_trying", false).commit();
-            boolean tryNpu = !p.getBoolean("npu_off", false);
+            boolean tryNpu = wantNpu && !p.getBoolean("npu_off", false);
             if (tryNpu) p.edit().putBoolean("npu_trying", true).commit();
             long h = nInit(f.getPath(), tryNpu);
             if (h == 0) { p.edit().putBoolean("npu_trying", false).commit(); return "The model could not be loaded"; }
             handle = h;
-            loaded = f.getPath();
+            loaded = key;
             npu = tryNpu && log().contains("backend_init_gpu: using");
-            nRun(handle, new float[RATE], "en", npu ? 1 : 4, 512, 1, 8);      // one second of silence: first-use costs paid here
+            if (npu) {
+                // An NPU can run and still compute wrongly. Have it recognise a sentence we know; if that comes back as
+                // something else, use the CPU.
+                String heard = check(c);
+                p.edit().putBoolean("npu_trying", false).commit();
+                if (!heard.toLowerCase().contains("fellow americans")) {
+                    npuWrong = heard.isEmpty() ? "(nothing)" : heard;
+                    nFree(handle);
+                    handle = 0; npu = false;
+                    handle = nInit(f.getPath(), false);
+                    if (handle == 0) { loaded = null; return "The model could not be loaded"; }
+                }
+            }
+            if (!npu) nRun(handle, new float[RATE], "en", 4, 512, 1, 8);    // one second of silence: first-use costs paid here
             p.edit().putBoolean("npu_trying", false).commit();
             return null;
         } catch (Throwable t) {
@@ -84,10 +110,36 @@ final class Engine {
         }
     }
 
+    /** Recognises the app's built-in check sentence (5 s, English) with the loaded model. */
+    private static String check(Context c) throws Exception {
+        byte[] raw = new byte[5 * RATE * 2 + 44];
+        int n = 0;
+        try (InputStream in = c.getAssets().open("check.wav")) {
+            for (int k; n < raw.length && (k = in.read(raw, n, raw.length - n)) > 0; ) n += k;
+        }
+        int samples = (n - 44) / 2;
+        float[] f = new float[samples + RATE / 5];
+        for (int i = 0; i < samples; i++) f[i] = (short) ((raw[44 + 2 * i] & 0xff) | (raw[45 + 2 * i] << 8)) / 32768f;
+        byte[] out = nRun(handle, f, "en", 1, 512, 5, 60);
+        return out == null ? "" : clean(new String(out, StandardCharsets.UTF_8));
+    }
+
+    /** The last thing dictated, kept as files/last.wav so a wrong result can be looked at afterwards. */
+    private static void keep(Context c, short[] pcm, int n) {
+        try (FileOutputStream o = new FileOutputStream(new File(c.getExternalFilesDir(null), "last.wav"))) {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(44 + 2 * n).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            b.put("RIFF".getBytes()).putInt(36 + 2 * n).put("WAVEfmt ".getBytes()).putInt(16).putShort((short) 1).putShort((short) 1)
+                    .putInt(RATE).putInt(RATE * 2).putShort((short) 2).putShort((short) 16).put("data".getBytes()).putInt(2 * n);
+            for (int i = 0; i < n; i++) b.putShort(pcm[i]);
+            o.write(b.array());
+        } catch (Exception ignored) { }
+    }
+
     /** Recognises n samples of 16 kHz speech. lang: "en", "ro", ... (the English-only model always uses "en"). */
     static synchronized Result run(Context c, short[] pcm, int n, boolean multilingual, String lang) {
         Result r = new Result();
         r.seconds = n / (float) RATE;
+        keep(c, pcm, n);
         int peak = 0;
         for (int i = 0; i < n; i++) peak = Math.max(peak, Math.abs(pcm[i]));
         if (n < RATE * 3 / 10 || peak < 700) return r;                     // nothing said
