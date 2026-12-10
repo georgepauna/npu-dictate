@@ -106,6 +106,14 @@ public final class MainActivity extends Activity {
         TextView title = text("Dictate " + version(), 20, Color.rgb(232, 238, 245));
         title.setTypeface(Typeface.DEFAULT_BOLD);
         root.addView(title);
+        final TextView details = text("", 11, Color.rgb(140, 150, 165));     // the recogniser's own messages: tap the title
+        details.setTypeface(Typeface.MONOSPACE);
+        details.setVisibility(View.GONE);
+        title.setOnClickListener(v -> {
+            String log = Engine.log();
+            details.setText(log.isEmpty() ? "(the recogniser has not started yet)" : log.substring(Math.max(0, log.length() - 4000)));
+            details.setVisibility(details.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
+        });
         update = text("Checking for updates…", 13, Color.rgb(140, 150, 165));
         update.setOnClickListener(v -> { update.setText("Checking for updates…"); Updater.check(this, t -> update.setText(t)); });
         root.addView(update);
@@ -185,6 +193,7 @@ public final class MainActivity extends Activity {
         hint.setPadding(0, dp(12), 0, 0);
         root.addView(hint);
 
+        root.addView(details);
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.rgb(18, 22, 28));

@@ -1,5 +1,6 @@
 // The app's bridge to whisper.cpp. Plain C: no C++ runtime needed.
 #include <jni.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -63,9 +64,19 @@ JNIEXPORT void JNICALL Java_io_github_georgepauna_dictate_Engine_nFree(JNIEnv *e
     if (h) whisper_free((struct whisper_context *) (intptr_t) h);
 }
 
+// Ends the text once it is longer than the speech can possibly hold: a recogniser that has started repeating itself would
+// otherwise go on to its limit (some 220 word pieces), several times over.
+static void limit_length(struct whisper_context *ctx, struct whisper_state *state, const whisper_token_data *tokens, int n_tokens,
+        float *logits, void *user) {
+    (void) state; (void) tokens;
+    if (n_tokens < *(const int *) user) return;
+    int n = whisper_n_vocab(ctx), eot = whisper_token_eot(ctx);
+    for (int i = 0; i < n; i++) if (i != eot) logits[i] = -INFINITY;
+}
+
 // Returns the text as UTF-8 bytes, or null when recognition failed.
 JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nRun(JNIEnv *env, jclass c, jlong h, jfloatArray jpcm,
-        jstring jlang, jint threads, jint audio_ctx, jint beam) {
+        jstring jlang, jint threads, jint audio_ctx, jint beam, jint max_tokens) {
     (void) c;
     struct whisper_context *ctx = (struct whisper_context *) (intptr_t) h;
     if (!ctx) return NULL;
@@ -83,6 +94,9 @@ JNIEXPORT jbyteArray JNICALL Java_io_github_georgepauna_dictate_Engine_nRun(JNIE
     p.language = lang;
     p.n_threads = threads;
     p.audio_ctx = audio_ctx;
+    p.temperature_inc = 0.4f;     // at most two retries when a result looks wrong
+    p.logits_filter_callback = limit_length;
+    p.logits_filter_callback_user_data = &max_tokens;
 
     int rc = whisper_full(ctx, p, pcm, n);
     (*env)->ReleaseStringUTFChars(env, jlang, lang);

@@ -28,7 +28,7 @@ final class Engine {
     private static boolean npu;
 
     private static native long nInit(String model, boolean npu);
-    private static native byte[] nRun(long handle, float[] pcm, String lang, int threads, int audioCtx, int beam);
+    private static native byte[] nRun(long handle, float[] pcm, String lang, int threads, int audioCtx, int beam, int maxTokens);
     private static native void nFree(long handle);
     private static native byte[] nLog();
 
@@ -76,7 +76,7 @@ final class Engine {
             handle = h;
             loaded = f.getPath();
             npu = tryNpu && log().contains("backend_init_gpu: using");
-            nRun(handle, new float[RATE], "en", npu ? 1 : 4, 128, 1);      // one second of silence: first-use costs paid here
+            nRun(handle, new float[RATE], "en", npu ? 1 : 4, 512, 1, 8);      // one second of silence: first-use costs paid here
             p.edit().putBoolean("npu_trying", false).commit();
             return null;
         } catch (Throwable t) {
@@ -99,10 +99,12 @@ final class Engine {
         float[] f = new float[padded];
         for (int i = 0; i < n; i++) f[i] = pcm[i] / 32768f;
         // Whisper's encoder works on a fixed 30 s window (1500 steps of 20 ms). Dictated sentences are short, so give it only
-        // the steps the speech needs: that is most of the speed.
-        int ctx = padded >= 28 * RATE ? 0 : Math.min(1500, padded / 320 + 64);
+        // the steps the speech needs, which is most of the speed. Not fewer than 512 though: measured, with a window under
+        // about 300 steps the model repeats a phrase over and over.
+        int ctx = padded >= 25 * RATE ? 0 : Math.min(1500, Math.max(512, padded / 320 + 128));
+        int maxTokens = 24 + (int) (r.seconds * 10);                       // far more than anyone says in that time
         long t0 = System.nanoTime();
-        byte[] out = nRun(handle, f, multilingual ? lang : "en", npu ? 1 : 4, ctx, 5);
+        byte[] out = nRun(handle, f, multilingual ? lang : "en", npu ? 1 : 4, ctx, npu ? 5 : 1, maxTokens);
         r.millis = (System.nanoTime() - t0) / 1000000;
         if (out == null) { r.error = "Recognition failed"; return r; }
         r.text = clean(new String(out, StandardCharsets.UTF_8));
