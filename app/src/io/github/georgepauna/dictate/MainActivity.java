@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
     private Thread recorder;
     private MediaPlayer player;
 
-    private TextView modelNote, counter, sentence, status, update;
+    private TextView modelNote, langLabel, counter, sentence, status, update;
     private Button modelEn, modelMulti, langEn, langRo, rec, play, prev, next;
     private LinearLayout langRow;
 
@@ -94,7 +94,8 @@ public final class MainActivity extends Activity {
         modelNote = text("", 13, Color.rgb(140, 150, 165));
         root.addView(modelNote);
 
-        root.addView(label("Recording language"));
+        langLabel = label("Recording language");
+        root.addView(langLabel);
         langRow = row();
         langEn = button(LANG_NAMES[0], v -> setLang(0));
         langRo = button(LANG_NAMES[1], v -> setLang(1));
@@ -139,6 +140,7 @@ public final class MainActivity extends Activity {
         mark(modelEn, !multilingual); mark(modelMulti, multilingual);
         modelNote.setText(multilingual ? "One model for both languages." : "English model: a little more accurate for English, same size and speed.");
         langRow.setVisibility(multilingual ? View.VISIBLE : View.GONE);
+        langLabel.setVisibility(multilingual ? View.VISIBLE : View.GONE);
         mark(langEn, lang == 0); mark(langRo, lang == 1);
         List<String> s = sentences.get(lang);
         int done = 0;
