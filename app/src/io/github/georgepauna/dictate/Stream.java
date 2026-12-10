@@ -9,8 +9,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Continuous dictation. The microphone stays open; the sound is cut into stretches of speech at the pauses, and each stretch
- * is recognised when its pause comes (the "done" text). While a stretch is still being spoken it is recognised again about
- * once a second, so text shows up while talking (the "partial" text, replaced by the next partial or by the done text).
+ * is recognised when its pause comes (the "done" text). While a stretch is still being spoken it is recognised again and
+ * again, so text shows up while talking (the "partial" text, replaced by the next partial or by the done text).
  */
 final class Stream {
     interface Listener {
@@ -20,9 +20,11 @@ final class Stream {
     }
 
     private static final int FRAME = 320;                              // 20 ms
-    private static final int PRE = 20, START = 3, PAUSE = 32;          // frames: kept before speech, to start, silence that ends a stretch
+    private static final int PRE = 20, START = 3, PAUSE = 25;          // frames: kept before speech, to start, silence that ends a stretch
     private static final int MIN_SPEECH = 12;                          // frames of speech a stretch needs to be worth recognising
-    private static final int MAX = 14 * 50, PREVIEW_FROM = 60, PREVIEW_EVERY = 40;
+    // Previews run back to back (the next starts as soon as the recogniser is free), so the text trails the voice by about
+    // one recognition. Stretches are kept short because a preview recognises its whole stretch again.
+    private static final int MAX = 10 * 50, PREVIEW_FROM = 30, PREVIEW_EVERY = 8;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final Mic mic = new Mic();
@@ -127,7 +129,8 @@ final class Stream {
             System.arraycopy(seg, cut * FRAME, seg, 0, rest * FRAME);
             System.arraycopy(levels, cut, levels, 0, rest);
             frames = rest; stretch++; sincePreview = 0; speechFrames = rest;
-        } else if (frames >= PREVIEW_FROM && sincePreview >= PREVIEW_EVERY && waiting.get() == 0) {
+        } else if (speechFrames >= PREVIEW_FROM && silence < 8 && sincePreview >= PREVIEW_EVERY && waiting.get() == 0) {
+            // (enough real speech to go on: from a fraction of a second of noise the model invents a stock phrase; and nothing new to show once the voice has stopped)
             sincePreview = 0;
             submit(frames, false);
         }

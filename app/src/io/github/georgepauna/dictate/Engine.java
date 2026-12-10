@@ -161,7 +161,7 @@ final class Engine {
         // Whisper's encoder works on a fixed 30 s window (1500 steps of 20 ms). Dictated sentences are short, so give it only
         // the steps the speech needs, which is most of the speed. Not fewer than 512 though: measured, with a window under
         // about 300 steps the model repeats a phrase over and over.
-        int ctx = padded >= 25 * RATE ? 0 : Math.min(1500, Math.max(512, padded / 320 + 128));
+        int ctx = padded >= 25 * RATE ? 0 : Math.min(1500, Math.max(quick ? 384 : 512, padded / 320 + (quick ? 96 : 128)));
         int maxTokens = 24 + (int) (r.seconds * 10);                       // far more than anyone says in that time
         long t0 = System.nanoTime();
         byte[] out = nRun(handle, f, multilingual ? lang : "en", before == null || before.isEmpty() ? null : before, npu ? 1 : 4, ctx,
